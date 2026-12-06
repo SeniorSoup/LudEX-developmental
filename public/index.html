@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="LudEx: Luduvo item values, RAP, trade ads and trade calculator. Fan-made, not affiliated with Luduvo.">
+<title>LudEx: Luduvo item values, trade ads and calculator</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23121118'/%3E%3Ctext x='16' y='22' font-size='16' font-weight='800' text-anchor='middle' font-family='sans-serif' fill='%23e5383b'%3EEx%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="#/">Lud<b>Ex</b></a>
+  <nav>
+    <a href="#/" data-r="home">Items</a>
+    <a href="#/trades" data-r="trades">Trade ads</a>
+    <a href="#/calc" data-r="calc">Calculator</a>
+  </nav>
+  <div id="acct"></div>
+</header>
+<main id="app"></main>
+<footer>LudEx is an independent, fan-made site. It is not affiliated with, endorsed by or sponsored by Luduvo. Luduvo and its marks belong to their owners.</footer>
+
+<script>
+const $ = s => document.querySelector(s), app = $('#app');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = n => n == null ? '–' : Number(n).toLocaleString('en-US');
+const DEMAND = ['None', 'Low', 'Normal', 'High', 'Amazing'];
+const TREND = { rising: ['Rising', 'up'], stable: ['Stable', 'mute'], falling: ['Falling', 'down'] };
+const FIELD = { rap: 'RAP', price: 'Price', value: 'Value' };
+let items = [], byId = {}, me = null, meta = {}, view = 'grid';
+
+async function api(path, opt = {}) {
+  const r = await fetch('/api' + path, {
+    method: opt.method || 'GET', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: opt.body ? JSON.stringify(opt.body) : undefined
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
+const ago = t => { const m = Math.max(1, Math.round((Date.now() - t) / 60000)); return m < 60 ? m + 'm ago' : m < 1440 ? Math.round(m / 60) + 'h ago' : Math.round(m / 1440) + 'd ago'; };
+const itemLink = id => byId[id] ? `<a class="name" href="#/item/${esc(id)}">${esc(byId[id].name)}</a>` : '<span class="mute">Removed item</span>';
+const initial = n => esc(((n || '?').trim()[0] || '?').toUpperCase());
+const pic = (i, size = '') => `<div class="pic ${size}" data-i="${initial(i.name)}">${i.thumb ? `<img src="${esc(i.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span>${initial(i.name)}</span>`}</div>`;
+// If an image fails to load, show the item's initial instead of a broken icon.
+addEventListener('error', e => {
+  const t = e.target;
+  if (t.tagName === 'IMG' && t.closest('.pic')) { const s = document.createElement('span'); s.textContent = t.closest('.pic').dataset.i; t.replaceWith(s); }
+}, true);
+const chipItem = id => byId[id] ? `<span class="chip">${pic(byId[id], 's')}${itemLink(id)}</span>` : '';
+const rapOf = i => i.limited ? fmt(i.rap) : '–';
+const sum = (ids, f) => ids.reduce((s, id) => s + (byId[id]?.[f] || 0), 0);
+
+/* item picker shared by calculator and trade ads */
+function picker(host, list, onChange) {
+  const pool = items.filter(i => i.limited), opts = pool.length ? pool : items;
+  host.innerHTML = `<div class="bar"><select aria-label="Choose item">${opts.map(i => `<option value="${esc(i.id)}">${esc(i.name)} (${fmt(i.value)})</option>`).join('')}</select><button type="button" class="ghost">Add</button></div><div class="chips"></div>`;
+  const sel = host.querySelector('select'), chips = host.querySelector('.chips');
+  const draw = () => {
+    chips.innerHTML = list.map((id, k) => `<span class="chip">${pic(byId[id], 's')}${esc(byId[id].name)}<button type="button" data-k="${k}" aria-label="Remove ${esc(byId[id].name)}">×</button></span>`).join('');
+    onChange();
+  };
+  host.querySelector('.bar button').onclick = () => { if (list.length < 4 && sel.value && !list.includes(sel.value)) { list.push(sel.value); draw(); } };
+  chips.onclick = e => { const k = e.target.dataset.k; if (k != null) { list.splice(k, 1); draw(); } };
+  draw();
+}
+
+/* ---- home ---- */
+async function home() {
+  const changes = await api('/changes');
+  const lim = items.filter(i => i.limited), top = [...lim].sort((a, b) => b.value - a.value).concat(items.filter(i => !i.limited).sort((a, b) => (b.sold || b.value) - (a.sold || a.value))).slice(0, 3);
+  const cats = [...new Set(items.map(i => i.category))].sort();
+  app.innerHTML = `
+    <section class="hero"><div><h1>What are Luduvo items worth?</h1>
+      <p class="sub">RAP, resale prices and community values for limited items, plus trade ads and a calculator. Prices are in Lunes.</p>
+      <div class="stats"><div><strong>${fmt(items.length)}</strong>Items tracked</div><div><strong>${fmt(lim.length)}</strong>Limiteds</div><div><strong>${fmt(items.reduce((s, i) => s + (i.sold || 0), 0))}</strong>Total sold</div></div>
+      <a href="#/calc"><button>Open trade calculator</button></a></div>
+      <div class="fan">${top.map((i, k) => `<a href="#/item/${esc(i.id)}" style="--r:${[-6, 0, 6][k]}deg">${pic(i)}<b>${esc(i.name)}</b><small>${i.limited ? 'RAP ' + fmt(i.rap) : 'Price ' + fmt(i.price)}</small></a>`).join('')}</div>
+    </section>
+    ${meta.demo ? '<div class="banner">Showing demo items until the first sync from Luduvo completes. Check the server logs if this stays.</div>' : ''}
+    <div class="grid"><section>
+      <div class="bar"><input type="search" id="q" placeholder="Search items" aria-label="Search items">
+        <select id="f" aria-label="Filter"><option value="limited">Limited items</option><option value="all">All items</option></select>
+        <select id="cat" aria-label="Category"><option value="">All categories</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select>
+        <select id="sort" aria-label="Sort by"><option value="value">Highest value</option><option value="rap">Highest RAP</option><option value="demand">Highest demand</option><option value="sold">Most sold</option><option value="name">Name A–Z</option></select>
+        <button class="ghost" id="vg" aria-pressed="true">Grid</button><button class="ghost" id="vt" aria-pressed="false">Table</button></div>
+      <div id="out"></div></section>
+    <aside class="panel"><h2>Recent changes</h2>${changes.length ? changes.slice(0, 12).map(c => `<div class="chg"><span>${itemLink(c.id)}<small class="mute"> ${FIELD[c.field] || 'Value'}</small></span><span class="${c.to > c.from ? 'up' : 'down'}">${fmt(c.from)} → ${fmt(c.to)}</span></div>`).join('') : '<p class="mute">No changes yet. Value and RAP updates will show up here.</p>'}</aside></div>`;
+  $('#f').value = lim.length ? 'limited' : 'all';
+  const draw = () => {
+    const q = $('#q').value.toLowerCase(), s = $('#sort').value, f = $('#f').value, c = $('#cat').value;
+    const list = items.filter(i => (f === 'all' || i.limited) && (!c || i.category === c) && i.name.toLowerCase().includes(q))
+      .sort((a, b) => s === 'name' ? a.name.localeCompare(b.name) : (b[s] || 0) - (a[s] || 0));
+    $('#vg').setAttribute('aria-pressed', view === 'grid'); $('#vt').setAttribute('aria-pressed', view === 'table');
+    if (!list.length) { $('#out').innerHTML = '<p class="mute">No items match. Try “All items” or a different search.</p>'; return; }
+    $('#out').innerHTML = view === 'grid'
+      ? `<div class="cards">${list.map(i => `<a class="card" href="#/item/${esc(i.id)}">${pic(i)}${i.limited ? '<em class="tag">Limited</em>' : ''}<div class="ci"><b>${esc(i.name)}</b><small>${esc(i.category)}</small><div class="pr">${i.limited ? `<span>Value<strong>${fmt(i.value)}</strong></span><span>RAP<strong>${fmt(i.rap)}</strong></span>` : `<span>Price<strong>${fmt(i.price)}</strong></span>`}</div></div></a>`).join('')}</div>`
+      : `<div class="panel scroll"><table class="tbl"><thead><tr><th>Item</th><th class="n">Value</th><th class="n">RAP</th><th class="n">Lowest resale</th><th>Demand</th><th>Trend</th><th class="n">Sold</th></tr></thead><tbody>${list.map(i => { const t = TREND[i.trend] || TREND.stable; return `<tr><td><div class="cell">${pic(i, 'm')}<div>${itemLink(i.id)}<small>${esc(i.category)}${i.limited ? ' · Limited' : ''}</small></div></div></td><td class="n">${fmt(i.value)}</td><td class="n">${rapOf(i)}</td><td class="n">${fmt(i.lowest)}</td><td>${DEMAND[i.demand] || '–'}</td><td class="${t[1]}">${t[0]}</td><td class="n">${fmt(i.sold ?? i.supply)}</td></tr>`; }).join('')}</tbody></table></div>`;
+  };
+  ['#q'].forEach(s => $(s).oninput = draw); ['#sort', '#f', '#cat'].forEach(s => $(s).onchange = draw);
+  $('#vg').onclick = () => { view = 'grid'; draw(); }; $('#vt').onclick = () => { view = 'table'; draw(); };
+  draw();
+}
+
+/* ---- item page ---- */
+async function item(id) {
+  let it, ads;
+  try { [it, ads] = await Promise.all([api('/items/' + encodeURIComponent(id)), api('/trades')]); }
+  catch (e) { app.innerHTML = `<h1>Item not found</h1><p class="sub"><a href="#/" class="up">Back to all items</a></p>`; return; }
+  const t = TREND[it.trend] || TREND.stable, related = ads.filter(a => a.offer.includes(it.id) || a.request.includes(it.id)).slice(0, 5);
+  app.innerHTML = `<p class="sub"><a href="#/">All items</a> / ${esc(it.category)}</p>
+    <div class="item">${pic(it)}<div><h1>${esc(it.name)}</h1><p class="sub">${it.limited ? 'Limited item' : 'Store item'}${it.creator ? ' by ' + esc(it.creator) : ''}${it.up != null ? ` · ${fmt(it.up)} likes, ${fmt(it.down)} dislikes` : ''}</p>
+      <div class="tiles"><div><strong>${fmt(it.value)}</strong>Value</div>${it.limited ? `<div><strong>${fmt(it.rap)}</strong>RAP</div><div><strong>${fmt(it.lowest)}</strong>Lowest resale</div>` : ''}<div><strong>${fmt(it.price)}</strong>Store price</div><div><strong>${DEMAND[it.demand] || '–'}</strong>Demand</div><div><strong class="${t[1]}">${t[0]}</strong>Trend</div><div><strong>${fmt(it.sold ?? it.supply)}</strong>Sold</div></div></div></div>
+    <section class="panel"><h2>${it.limited ? 'RAP history' : 'Price history'}</h2>${chart(it.history)}</section>
+    <section class="panel" style="margin-top:16px"><h2>Trade ads with this item</h2>${related.length ? related.map(adHtml).join('') : '<p class="mute">No active ads. <a class="up" href="#/trades">Post one</a>.</p>'}</section>`;
+}
+function chart(h) {
+  if (h.length < 2) return '<p class="mute">Not enough history yet. LudEx records a point each time the price changes.</p>';
+  const W = 760, H = 240, P = 44, vs = h.map(p => p.v), lo = Math.min(...vs), hi = Math.max(...vs) || 1, span = hi - lo || 1;
+  const t0 = h[0].t, t1 = h[h.length - 1].t || t0 + 1;
+  const x = t => P + (t - t0) / (t1 - t0 || 1) * (W - P - 10), y = v => H - 26 - (v - lo) / span * (H - 46);
+  const pts = h.map(p => `${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
+  const d = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Price history chart"><line x1="${P}" x2="${W - 10}" y1="${y(lo)}" y2="${y(lo)}" stroke="#2c2a38"/><line x1="${P}" x2="${W - 10}" y1="${y(hi)}" y2="${y(hi)}" stroke="#2c2a38"/>
+    <text x="${P - 6}" y="${y(hi) + 4}" text-anchor="end">${fmt(hi)}</text><text x="${P - 6}" y="${y(lo) + 4}" text-anchor="end">${fmt(lo)}</text>
+    <text x="${P}" y="${H - 6}">${d(t0)}</text><text x="${W - 10}" y="${H - 6}" text-anchor="end">${d(t1)}</text>
+    <polyline points="${pts}" fill="none" stroke="#e5383b" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+}
+
+/* ---- calculator ---- */
+function calc() {
+  const give = [], get = [];
+  app.innerHTML = `<h1>Trade calculator</h1><p class="sub">Add up to four items on each side to compare value and RAP.</p>
+    <div class="col"><section class="panel"><h2>You give</h2><div id="g"></div></section><section class="panel"><h2>You get</h2><div id="r"></div></section></div>
+    <section class="panel" style="margin-top:16px" id="out"></section>`;
+  const upd = () => {
+    const a = sum(give, 'value'), b = sum(get, 'value'), ra = sum(give, 'rap'), rb = sum(get, 'rap'), d = b - a;
+    const pct = a ? Math.round(d / a * 100) : 0;
+    $('#out').innerHTML = `<div class="stats"><div><strong>${fmt(a)}</strong>Value you give</div><div><strong>${fmt(b)}</strong>Value you get</div><div><strong>${fmt(ra)}</strong>RAP you give</div><div><strong>${fmt(rb)}</strong>RAP you get</div></div>
+      <p class="verdict ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${!give.length && !get.length ? '<span class="mute">Add items to compare</span>' : d === 0 ? 'Even trade' : d > 0 ? `You gain ${fmt(d)} value${a ? ` (+${pct}%)` : ''}` : `You lose ${fmt(-d)} value (${pct}%)`}</p>`;
+  };
+  picker($('#g'), give, upd); picker($('#r'), get, upd);
+}
+
+/* ---- trade ads ---- */
+const adHtml = a => `<div class="ad"><div><h3>Offering · ${fmt(sum(a.offer, 'value'))}</h3>${a.offer.map(chipItem).join('') || '<span class="mute">Nothing</span>'}</div><div><h3>Requesting · ${fmt(sum(a.request, 'value'))}</h3>${a.request.map(chipItem).join('') || '<span class="mute">Offers</span>'}</div>
+  <div class="meta"><span>${esc(a.user)} · ${ago(a.t)}${a.note ? ' · ' + esc(a.note) : ''}</span>${me === a.user ? `<button class="ghost" data-del="${a.id}">Remove</button>` : ''}</div></div>`;
+
+async function trades() {
+  const ads = await api('/trades');
+  const offer = [], request = [];
+  app.innerHTML = `<h1>Trade ads</h1><p class="sub">Ads expire after 24 hours. Arrange the actual trade in Luduvo. Numbers next to Offering and Requesting are total value.</p>
+    <div class="grid"><section class="panel" id="list"></section><aside class="panel"><h2>Post an ad</h2>
+    ${me ? `<label>You offer</label><div id="o"></div><label>You request</label><div id="r"></div><label for="note">Note (optional)</label><textarea id="note" maxlength="140" rows="2" style="width:100%"></textarea><p class="err" id="err"></p><button id="post">Post ad</button>` : '<p class="mute">Log in to post a trade ad.</p><a href="#/login"><button>Log in or sign up</button></a>'}</aside></div>`;
+  $('#list').innerHTML = ads.length ? ads.map(adHtml).join('') : '<p class="mute">No active ads. Be the first to post one.</p>';
+  $('#list').onclick = async e => { const id = e.target.dataset.del; if (id) { await api('/trades/' + id, { method: 'DELETE' }); trades(); } };
+  if (me) {
+    picker($('#o'), offer, () => {}); picker($('#r'), request, () => {});
+    $('#post').onclick = async () => {
+      try { await api('/trades', { method: 'POST', body: { offer, request, note: $('#note').value } }); trades(); }
+      catch (e) { $('#err').textContent = e.message; }
+    };
+  }
+}
+
+function login() {
+  app.innerHTML = `<h1>Log in</h1><p class="sub">New here? Enter a username and password, then choose Create account.</p>
+    <form id="f"><div><label for="u">Username</label><input id="u" autocomplete="username" required></div><div><label for="p">Password (8+ characters)</label><input id="p" type="password" autocomplete="current-password" required></div>
+    <p class="err" id="err"></p><div class="bar"><button data-m="login">Log in</button><button class="ghost" type="button" data-m="register">Create account</button></div></form>`;
+  const go = async m => {
+    try { const r = await api('/auth/' + m, { method: 'POST', body: { username: $('#u').value, password: $('#p').value } }); me = r.user; acct(); location.hash = '#/trades'; }
+    catch (e) { $('#err').textContent = e.message; }
+  };
+  $('#f').onsubmit = e => { e.preventDefault(); go('login'); };
+  $('#f [data-m=register]').onclick = () => go('register');
+}
+
+function acct() {
+  $('#acct').innerHTML = me ? `<span class="mute">${esc(me)}</span> <button class="ghost" id="out">Log out</button>` : '<a href="#/login"><button class="ghost">Log in</button></a>';
+  if (me) $('#out').onclick = async () => { await api('/auth/logout', { method: 'POST', body: {} }); me = null; acct(); route(); };
+}
+
+async function route() {
+  const [, r, arg] = location.hash.split('/');
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (r || 'home') || (r === 'item' && a.dataset.r === 'home')));
+  try {
+    if (r === 'item') await item(arg); else if (r === 'trades') await trades(); else if (r === 'calc') calc(); else if (r === 'login') login(); else await home();
+  } catch (e) { app.innerHTML = `<h1>Something went wrong</h1><p class="sub">${esc(e.message)}. Refresh to try again.</p>`; }
+  scrollTo(0, 0);
+}
+
+(async () => {
+  try {
+    [items, meta, { user: me }] = await Promise.all([api('/items'), api('/meta'), api('/me')]);
+    byId = Object.fromEntries(items.map(i => [i.id, i]));
+  } catch (e) { app.innerHTML = '<h1>Can’t reach the server</h1><p class="sub">Start it with <code>node server.js</code> and reload.</p>'; return; }
+  acct(); addEventListener('hashchange', route); route();
+})();
+</script>
+</body>
+</html>

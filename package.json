@@ -1,0 +1,14 @@
+{
+  "name": "ludex",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LudEx: values, trade ads and calculator (fan-made, not affiliated with Luduvo)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
