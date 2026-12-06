@@ -18,6 +18,7 @@
   <nav>
     <a href="#/" data-r="home">Items</a>
     <a href="#/trades" data-r="trades">Trade ads</a>
+    <a href="#/players" data-r="players">Players</a>
     <a href="#/calc" data-r="calc">Calculator</a>
   </nav>
   <div id="acct"></div>
@@ -133,6 +134,32 @@ function chart(h) {
     <polyline points="${pts}" fill="none" stroke="#e5383b" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
 }
 
+/* ---- players ---- */
+async function players() {
+  let recent = []; try { recent = await api('/players'); } catch (e) { /* optional */ }
+  app.innerHTML = `<h1>Player lookup</h1><p class="sub">Search a Luduvo username or player ID.</p>
+    <form id="pf" class="bar" style="display:flex;max-width:520px"><input type="search" id="pq" placeholder="Username or ID" aria-label="Username or player ID" required><button>Look up</button></form>
+    ${recent.length ? `<h2>Recently looked up</h2><div class="cards">${recent.map(p => `<a class="card" href="#/player/${esc(p.id)}">${pic({ thumb: p.headshot, name: p.display })}<div class="ci"><b>${esc(p.display)}</b><small>@${esc(p.username)}</small></div></a>`).join('')}</div>` : ''}`;
+  $('#pf').onsubmit = e => { e.preventDefault(); location.hash = '#/player/' + encodeURIComponent($('#pq').value.trim()); };
+}
+
+async function player(q) {
+  app.innerHTML = '<p class="mute">Loading player…</p>';
+  let p;
+  try { p = await api('/players/' + encodeURIComponent(q)); }
+  catch (e) { app.innerHTML = `<p class="sub"><a href="#/players">Player lookup</a></p><h1>Couldn’t load player</h1><p class="sub">${esc(e.message)}</p>`; return; }
+  const date = t => t ? new Date(t).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : '–';
+  const eq = p.equipped.map(e => { const it = byId[e.id], inner = `${pic({ thumb: e.thumb, name: e.name })}<div class="ci"><b>${esc(e.name)}</b><small>${it && it.limited ? 'Value ' + fmt(it.value) : esc(e.type.replace('_', ' '))}</small></div>`; return it ? `<a class="card" href="#/item/${esc(it.id)}">${inner}</a>` : `<div class="card">${inner}</div>`; }).join('');
+  app.innerHTML = `<p class="sub"><a href="#/players">Player lookup</a></p>
+    <div class="item">${pic({ thumb: p.headshot, name: p.display })}<div><h1>${esc(p.display)}</h1>
+      <p class="sub"><span class="dot ${p.online ? 'on' : ''}"></span>${p.online === true ? 'Online now' : p.online === false ? 'Offline' + (p.lastActive ? ', last active ' + ago(p.lastActive) : '') : 'Status unknown'} · @${esc(p.username)} · ${esc(p.tier)}</p>
+      ${p.status ? `<p>${esc(p.status)}</p>` : ''}${p.bio ? `<p class="mute">${esc(p.bio)}</p>` : ''}
+      <div class="tiles"><div><strong>${fmt(p.networth)}</strong>Net worth</div><div><strong>${fmt(p.itemCount)}</strong>Items</div><div><strong>${fmt(p.friendCount)}</strong>Friends</div><div><strong>${fmt(p.placeCount)}</strong>Places</div><div><strong>${date(p.since)}</strong>Member since</div></div>
+      ${p.badges.length ? `<p style="margin-top:14px">${p.badges.map(b => `<span class="chip">${esc(b)}</span>`).join('')}</p>` : ''}</div></div>
+    <section class="panel"><h2>Currently wearing</h2>${eq ? `<div class="cards">${eq}</div>` : '<p class="mute">Nothing equipped.</p>'}</section>
+    <p class="mute" style="margin-top:12px">${p.inventoryHidden ? 'This player has hidden their inventory.' : 'Net worth and item count come from Luduvo.'}</p>`;
+}
+
 /* ---- calculator ---- */
 function calc() {
   const give = [], get = [];
@@ -188,9 +215,9 @@ function acct() {
 
 async function route() {
   const [, r, arg] = location.hash.split('/');
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (r || 'home') || (r === 'item' && a.dataset.r === 'home')));
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (r || 'home') || (r === 'item' && a.dataset.r === 'home') || (r === 'player' && a.dataset.r === 'players')));
   try {
-    if (r === 'item') await item(arg); else if (r === 'trades') await trades(); else if (r === 'calc') calc(); else if (r === 'login') login(); else await home();
+    if (r === 'item') await item(arg); else if (r === 'players') await players(); else if (r === 'player') await player(decodeURIComponent(arg || '')); else if (r === 'trades') await trades(); else if (r === 'calc') calc(); else if (r === 'login') login(); else await home();
   } catch (e) { app.innerHTML = `<h1>Something went wrong</h1><p class="sub">${esc(e.message)}. Refresh to try again.</p>`; }
   scrollTo(0, 0);
 }

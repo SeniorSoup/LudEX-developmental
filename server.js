@@ -15,7 +15,7 @@ const AD_TTL = 24 * 3600 * 1000;
 const MAX_SIDE = 4;
 
 // ---------- storage (JSON file, atomic writes) ----------
-let db = { items: [], changes: [], users: {}, sessions: {}, ads: [], nextAd: 1 };
+let db = { items: [], changes: [], users: {}, sessions: {}, ads: [], nextAd: 1, players: {} };
 function load() {
   try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { seed(); }
 }
@@ -123,6 +123,36 @@ const cred = b => {
   return [u, p];
 };
 
+// ---------- players ----------
+async function lookupPlayer(q) {
+  if (!q || q.length > 40) throw fail(400, 'Enter a username or player ID');
+  let id = /^\d{1,12}$/.test(q) ? q : null;
+  if (!id) {
+    const hit = Object.values(db.players).find(p => p.username.toLowerCase() === q.toLowerCase());
+    if (hit) id = hit.id;
+  }
+  try {
+    if (!id) {
+      if (!source.userSearch) throw fail(501, 'Username search is not set up yet. Look up by player ID, or set LUDUVO_USER_SEARCH_PATH.');
+      id = await source.findUserId(q);
+      if (!id) throw fail(404, 'No player found with that name');
+    }
+    const cached = db.players[id];
+    if (cached && Date.now() - cached.fetched < 5 * 60000) return cached;
+    const pl = await source.fetchPlayer(id);
+    if (pl.visibility !== 'public') throw fail(403, 'This profile is private');
+    db.players[id] = pl;
+    const all = Object.entries(db.players).sort((a, b) => b[1].fetched - a[1].fetched);
+    db.players = Object.fromEntries(all.slice(0, 500));
+    save();
+    return pl;
+  } catch (e) {
+    if (e.code) throw e;
+    console.error('[player]', e.message);
+    throw fail(e.status === 404 ? 404 : 502, e.status === 404 ? 'No player found' : `Could not load that profile from Luduvo${e.status ? ` (HTTP ${e.status})` : ''}`);
+  }
+}
+
 // ---------- API ----------
 async function api(req, res, url) {
   const m = req.method, p = url.pathname.slice(4);
@@ -141,6 +171,12 @@ async function api(req, res, url) {
   if (m === 'GET' && p === '/trades') {
     const now = Date.now();
     return send(res, 200, db.ads.filter(a => now - a.t < AD_TTL).sort((a, b) => b.t - a.t).slice(0, 100));
+  }
+
+  if (m === 'GET' && (r = p.match(/^\/players(?:\/([^/]+))?$/))) {
+    if (!r[1]) return send(res, 200, Object.values(db.players).sort((a, b) => b.fetched - a.fetched).slice(0, 12));
+    if (limited(req.socket.remoteAddress)) return send(res, 429, { error: 'Too many requests, slow down' });
+    return send(res, 200, await lookupPlayer(decodeURIComponent(r[1]).trim()));
   }
 
   // Everything below mutates state.
