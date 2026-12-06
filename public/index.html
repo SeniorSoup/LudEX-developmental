@@ -11,6 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
 </head>
 <body>
 <header>
@@ -21,6 +22,7 @@
     <a href="#/players" data-r="players">Players</a>
     <a href="#/calc" data-r="calc">Calculator</a>
   </nav>
+  <div class="gsearch"><input type="search" id="gs" placeholder="Search items or players" aria-label="Search items or players" autocomplete="off"><div id="gsr" class="drop" hidden></div></div>
   <div id="acct"></div>
 </header>
 <main id="app"></main>
@@ -33,7 +35,9 @@ const fmt = n => n == null ? '–' : Number(n).toLocaleString('en-US');
 const DEMAND = ['None', 'Low', 'Normal', 'High', 'Amazing'];
 const TREND = { rising: ['Rising', 'up'], stable: ['Stable', 'mute'], falling: ['Falling', 'down'] };
 const FIELD = { rap: 'RAP', price: 'Price', value: 'Value' };
-let items = [], byId = {}, me = null, meta = {}, view = 'grid';
+let items = [], byId = {}, me = null, meta = {}, view = 'grid', off3d = null;
+const BADGES = { early: ['Early Supporter', 'early'], b2b: ['B2B', 'b2b'] };
+const badgeHtml = (list = [], role) => [...(role === 'administrator' ? ['<span class="badge admin" title="Site administrator">Administrator</span>'] : []), ...list.filter(b => BADGES[b]).map(b => `<span class="badge ${BADGES[b][1]}">${BADGES[b][0]}</span>`)].join('');
 
 async function api(path, opt = {}) {
   const r = await fetch('/api' + path, {
@@ -116,10 +120,18 @@ async function item(id) {
   catch (e) { app.innerHTML = `<h1>Item not found</h1><p class="sub"><a href="#/" class="up">Back to all items</a></p>`; return; }
   const t = TREND[it.trend] || TREND.stable, related = ads.filter(a => a.offer.includes(it.id) || a.request.includes(it.id)).slice(0, 5);
   app.innerHTML = `<p class="sub"><a href="#/">All items</a> / ${esc(it.category)}</p>
-    <div class="item">${pic(it)}<div><h1>${esc(it.name)}</h1><p class="sub">${it.limited ? 'Limited item' : 'Store item'}${it.creator ? ' by ' + esc(it.creator) : ''}${it.up != null ? ` · ${fmt(it.up)} likes, ${fmt(it.down)} dislikes` : ''}</p>
+    <div class="item"><div class="v3d" id="v3d" aria-label="3D preview of ${esc(it.name)}"></div><div><h1>${esc(it.name)}</h1><p class="sub">${it.limited ? 'Limited item' : 'Store item'}${it.creator ? ' by ' + esc(it.creator) : ''}${it.up != null ? ` · ${fmt(it.up)} likes, ${fmt(it.down)} dislikes` : ''}</p>
       <div class="tiles"><div><strong>${fmt(it.value)}</strong>Value</div>${it.limited ? `<div><strong>${fmt(it.rap)}</strong>RAP</div><div><strong>${fmt(it.lowest)}</strong>Lowest resale</div>` : ''}<div><strong>${fmt(it.price)}</strong>Store price</div><div><strong>${DEMAND[it.demand] || '–'}</strong>Demand</div><div><strong class="${t[1]}">${t[0]}</strong>Trend</div><div><strong>${fmt(it.sold ?? it.supply)}</strong>Sold</div></div></div></div>
     <section class="panel"><h2>${it.limited ? 'RAP history' : 'Price history'}</h2>${chart(it.history)}</section>
+    ${me && me.role === 'administrator' ? `<section class="panel" style="margin-top:16px"><h2>Admin: community value</h2><form id="af" class="bar"><input id="av" type="number" min="0" value="${it.value}" aria-label="Value"><select id="ad" aria-label="Demand">${DEMAND.map((d, i) => `<option value="${i}" ${i === it.demand ? 'selected' : ''}>${d}</option>`).join('')}</select><select id="at" aria-label="Trend">${Object.keys(TREND).map(k => `<option value="${k}" ${k === it.trend ? 'selected' : ''}>${TREND[k][0]}</option>`).join('')}</select><button>Save</button></form><p class="err" id="aerr"></p></section>` : ''}
     <section class="panel" style="margin-top:16px"><h2>Trade ads with this item</h2>${related.length ? related.map(adHtml).join('') : '<p class="mute">No active ads. <a class="up" href="#/trades">Post one</a>.</p>'}</section>`;
+  import('/viewer.js').then(m => { if (location.hash === '#/item/' + id && $('#v3d')) off3d = m.mountViewer($('#v3d'), { thumb: it.thumb, model: it.model, name: it.name }); })
+    .catch(() => { const v = $('#v3d'); if (v) v.innerHTML = '<p class="v3msg">3D viewer failed to load.</p>'; });
+  if ($('#af')) $('#af').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('/admin/items', { method: 'POST', body: { id: it.id, value: Number($('#av').value), demand: Number($('#ad').value), trend: $('#at').value } }); items = await api('/items'); byId = Object.fromEntries(items.map(i => [i.id, i])); item(id); }
+    catch (err) { $('#aerr').textContent = err.message; }
+  };
 }
 function chart(h) {
   if (h.length < 2) return '<p class="mute">Not enough history yet. LudEx records a point each time the price changes.</p>';
@@ -177,7 +189,7 @@ function calc() {
 
 /* ---- trade ads ---- */
 const adHtml = a => `<div class="ad"><div><h3>Offering · ${fmt(sum(a.offer, 'value'))}</h3>${a.offer.map(chipItem).join('') || '<span class="mute">Nothing</span>'}</div><div><h3>Requesting · ${fmt(sum(a.request, 'value'))}</h3>${a.request.map(chipItem).join('') || '<span class="mute">Offers</span>'}</div>
-  <div class="meta"><span>${esc(a.user)} · ${ago(a.t)}${a.note ? ' · ' + esc(a.note) : ''}</span>${me === a.user ? `<button class="ghost" data-del="${a.id}">Remove</button>` : ''}</div></div>`;
+  <div class="meta"><span><b class="who">${esc(a.display || a.user)}</b>${a.verified ? '<i class="vf" title="Verified with Luduvo">✓</i>' : ''} ${badgeHtml(a.badges, a.role)} · ${ago(a.t)}${a.note ? ' · ' + esc(a.note) : ''}</span>${me && me.user === a.user ? `<button class="ghost" data-del="${a.id}">Remove</button>` : ''}</div></div>`;
 
 async function trades() {
   const ads = await api('/trades');
@@ -196,35 +208,80 @@ async function trades() {
   }
 }
 
-function login() {
-  app.innerHTML = `<h1>Log in</h1><p class="sub">New here? Enter a username and password, then choose Create account.</p>
-    <form id="f"><div><label for="u">Username</label><input id="u" autocomplete="username" required></div><div><label for="p">Password (8+ characters)</label><input id="p" type="password" autocomplete="current-password" required></div>
-    <p class="err" id="err"></p><div class="bar"><button data-m="login">Log in</button><button class="ghost" type="button" data-m="register">Create account</button></div></form>`;
+function login(msg) {
+  const lv = meta.luduvoLogin;
+  app.innerHTML = `<h1>Log in</h1><p class="sub">Link your Luduvo account to get verified, import your inventory and trades, and earn the Early Supporter badge.</p>
+    ${msg ? `<p class="err">${esc(msg)}</p>` : ''}
+    ${lv ? '<a class="luduvo-btn" href="/api/auth/luduvo">Log in with Luduvo</a>' : '<p class="banner">Luduvo login isn’t set up on this server yet (the owner needs to add LUDUVO_CLIENT_ID and LUDUVO_CLIENT_SECRET).</p>'}
+    <details style="margin-top:22px"><summary class="mute">Use a LudEx-only account instead</summary>
+    <form id="f" style="margin-top:12px"><div><label for="u">Username</label><input id="u" autocomplete="username" required></div><div><label for="p">Password (8+ characters)</label><input id="p" type="password" autocomplete="current-password" required></div>
+    <p class="err" id="err"></p><div class="bar"><button data-m="login">Log in</button><button class="ghost" type="button" data-m="register">Create account</button></div></form></details>`;
   const go = async m => {
-    try { const r = await api('/auth/' + m, { method: 'POST', body: { username: $('#u').value, password: $('#p').value } }); me = r.user; acct(); location.hash = '#/trades'; }
+    try { await api('/auth/' + m, { method: 'POST', body: { username: $('#u').value, password: $('#p').value } }); me = (await api('/me')).profile; acct(); location.hash = '#/trades'; }
     catch (e) { $('#err').textContent = e.message; }
   };
   $('#f').onsubmit = e => { e.preventDefault(); go('login'); };
   $('#f [data-m=register]').onclick = () => go('register');
 }
 
-function acct() {
-  $('#acct').innerHTML = me ? `<span class="mute">${esc(me)}</span> <button class="ghost" id="out">Log out</button>` : '<a href="#/login"><button class="ghost">Log in</button></a>';
-  if (me) $('#out').onclick = async () => { await api('/auth/logout', { method: 'POST', body: {} }); me = null; acct(); route(); };
+/* ---- my account: badges, imported inventory and trades ---- */
+async function mePage() {
+  if (!me) { location.hash = '#/login'; return; }
+  app.innerHTML = '<p class="mute">Loading…</p>';
+  const inv = await api('/me/inventory').catch(e => ({ status: 'error', msg: e.message }));
+  const av = pic({ thumb: me.avatar, name: me.display });
+  const note = {
+    'not-linked': 'Link your Luduvo account to import your inventory and trades.',
+    pending: 'Nothing imported yet. Log out and log in with Luduvo again to sync.',
+    unconfigured: 'Inventory and trade import isn’t enabled on this server yet. The server owner needs to set LUDUVO_INVENTORY_PATH and LUDUVO_TRADES_PATH.',
+  }[inv.status] || (/^error/.test(inv.status) ? 'Luduvo didn’t return your inventory (' + esc(inv.status) + '). It may need extra permissions.' : '');
+  app.innerHTML = `<div class="item">${av}<div><h1>${esc(me.display)}</h1><p class="sub">@${esc(me.user)}${me.luduvoId ? ' · Luduvo ID ' + me.luduvoId + ' · verified' : ' · LudEx-only account'}</p><p>${badgeHtml(me.badges, me.role) || '<span class="mute">No badges yet</span>'}</p>
+    ${me.luduvoId ? '' : '<a class="luduvo-btn" href="/api/auth/luduvo">Link your Luduvo account</a>'}</div></div>
+    <section class="panel"><h2>Inventory${inv.items ? ` · ${fmt(inv.items.length)} items · ${fmt(inv.total)} value` : ''}</h2>${note ? `<p class="mute">${note}</p>` : ''}
+    ${inv.items && inv.items.length ? `<div class="cards">${inv.items.map(i => i.item ? `<a class="card" href="#/item/${esc(i.id)}">${pic(i.item)}<div class="ci"><b>${esc(i.item.name)}</b><small>${i.serial != null ? '#' + i.serial + ' · ' : ''}Value ${fmt(i.item.value)}</small></div></a>` : `<div class="card"><div class="pic"><span>?</span></div><div class="ci"><b>Item ${esc(i.id)}</b><small>Not in LudEx</small></div></div>`).join('')}</div>` : ''}
+    ${inv.fetched ? `<p class="mute" style="margin-top:12px">Synced ${ago(inv.fetched)}. <a class="up" href="/api/auth/luduvo">Sync again</a></p>` : ''}</section>
+    <section class="panel" style="margin-top:16px"><h2>Trades from Luduvo</h2>${inv.trades && inv.trades.length ? inv.trades.map(t => `<div class="ad"><div><h3>Gave${t.partner ? ' · with @' + esc(t.partner) : ''}</h3>${t.offer.map(chipItem).join('') || '<span class="mute">–</span>'}</div><div><h3>Got</h3>${t.request.map(chipItem).join('') || '<span class="mute">–</span>'}</div><div class="meta"><span>${esc(t.status)}${t.t ? ' · ' + ago(t.t) : ''}</span></div></div>`).join('') : '<p class="mute">No trades imported.</p>'}</section>`;
 }
 
+function acct() {
+  $('#acct').innerHTML = me ? `<a class="me" href="#/me" title="My account"><span class="av">${me.avatar ? `<img src="${esc(me.avatar)}" alt="" referrerpolicy="no-referrer">` : initial(me.display)}</span><span class="nm">${esc(me.display)}</span></a>${badgeHtml(me.badges, me.role)} <button class="ghost" id="out">Log out</button>` : '<a href="#/login"><button class="ghost">Log in</button></a>';
+  if (me) $('#out').onclick = async () => { await api('/auth/logout', { method: 'POST', body: {} }); me = null; acct(); location.hash = '#/'; route(); };
+}
+
+/* ---- global search ---- */
+(() => {
+  const box = $('#gs'), out = $('#gsr'); let timer, seq = 0;
+  const close = () => { out.hidden = true; };
+  box.addEventListener('input', () => {
+    clearTimeout(timer); const q = box.value.trim();
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      const my = ++seq; let r;
+      try { r = await api('/search?q=' + encodeURIComponent(q)); } catch { return close(); }
+      if (my !== seq) return;
+      const rows = [...r.items.map(i => `<a href="#/item/${esc(i.id)}">${pic(i, 's')}<span><b>${esc(i.name)}</b><small>${esc(i.category)} · ${fmt(i.value)}</small></span></a>`), ...r.players.map(p => `<a href="#/player/${esc(p.id)}">${pic({ thumb: p.headshot, name: p.display }, 's')}<span><b>${esc(p.display)}</b><small>@${esc(p.username)} · player</small></span></a>`)];
+      out.innerHTML = rows.join('') || `<p class="mute" style="padding:10px 12px;margin:0">No matches.${/^\d+$/.test(q) ? '' : ' Players are found by username once they’ve been looked up or logged in.'}</p>` + `<a href="#/player/${encodeURIComponent(q)}"><span><b>Look up “${esc(q)}” on Luduvo</b></span></a>`;
+      out.hidden = false;
+    }, 220);
+  });
+  box.addEventListener('keydown', e => { if (e.key === 'Escape') { close(); box.blur(); } if (e.key === 'Enter' && box.value.trim()) { location.hash = '#/player/' + encodeURIComponent(box.value.trim()); close(); } });
+  out.addEventListener('click', () => { close(); box.value = ''; });
+  document.addEventListener('click', e => { if (!e.target.closest('.gsearch')) close(); });
+})();
+
 async function route() {
+  if (off3d) { off3d(); off3d = null; }
   const [, r, arg] = location.hash.split('/');
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.r === (r || 'home') || (r === 'item' && a.dataset.r === 'home') || (r === 'player' && a.dataset.r === 'players')));
   try {
-    if (r === 'item') await item(arg); else if (r === 'players') await players(); else if (r === 'player') await player(decodeURIComponent(arg || '')); else if (r === 'trades') await trades(); else if (r === 'calc') calc(); else if (r === 'login') login(); else await home();
+    if (r === 'item') await item(arg); else if (r === 'players') await players(); else if (r === 'player') await player(decodeURIComponent(arg || '')); else if (r === 'trades') await trades(); else if (r === 'calc') calc(); else if (r === 'login') login(arg ? decodeURIComponent(arg) : ''); else if (r === 'me') await mePage(); else await home();
   } catch (e) { app.innerHTML = `<h1>Something went wrong</h1><p class="sub">${esc(e.message)}. Refresh to try again.</p>`; }
   scrollTo(0, 0);
 }
 
 (async () => {
   try {
-    [items, meta, { user: me }] = await Promise.all([api('/items'), api('/meta'), api('/me')]);
+    let prof; [items, meta, prof] = await Promise.all([api('/items'), api('/meta'), api('/me')]); me = prof.profile;
     byId = Object.fromEntries(items.map(i => [i.id, i]));
   } catch (e) { app.innerHTML = '<h1>Can’t reach the server</h1><p class="sub">Start it with <code>node server.js</code> and reload.</p>'; return; }
   acct(); addEventListener('hashchange', route); route();

@@ -10,7 +10,7 @@ const Item = mongoose.model('Item', new Schema({
   price: Number, value: Number, rap: Number, lowest: Number,
   limited: Boolean, sold: Number, supply: Number,
   up: Number, down: Number, onSale: Boolean,
-  creator: String, thumb: String,
+  creator: String, thumb: String, model: String,
   demand: { type: Number, default: 2 },
   trend: { type: String, default: 'stable' },
   demo: Boolean,
@@ -28,6 +28,27 @@ const User = mongoose.model('User', new Schema({
   username: { type: String, required: true, unique: true },
   salt: String, hash: String,
   created: { type: Number, default: Date.now },
+  // Set only for accounts verified through "Log in with Luduvo" (OAuth).
+  luduvoId: { type: Number, index: { unique: true, sparse: true } },
+  display: String, avatar: String,
+  badges: [String],                         // 'early' | 'b2b'
+  role: { type: String, default: 'user' },  // 'user' | 'administrator'
+  lastLogin: Number,
+}, opts));
+
+// Short-lived OAuth state + PKCE verifier (10 minutes).
+const OAuthState = mongoose.model('OAuthState', new Schema({
+  state: { type: String, required: true, unique: true },
+  verifier: String, nonce: String,
+  createdAt: { type: Date, default: Date.now, expires: '10m' },
+}, opts));
+
+// Inventory / trades imported from Luduvo at login (keyed by Luduvo user id).
+const Inventory = mongoose.model('Inventory', new Schema({
+  luduvoId: { type: Number, required: true, unique: true },
+  status: String, fetched: Number,
+  items: [{ _id: false, id: String, serial: Number }],
+  trades: [Schema.Types.Mixed],
 }, opts));
 
 // Sessions are removed by MongoDB automatically once `exp` passes (TTL index).
@@ -52,4 +73,4 @@ const Player = mongoose.model('Player', new Schema({
   fetched: { type: Number, index: true },
 }, { ...opts, strict: false }));
 
-module.exports = { Item, Change, User, Session, Ad, Player };
+module.exports = { Item, Change, User, Session, Ad, Player, OAuthState, Inventory };

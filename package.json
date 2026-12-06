@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "dotenv": "^18.0.10",
-    "mongoose": "^9.13.2"
+    "mongoose": "^9.13.2",
+    "three": "^0.187.0"
   }
 }

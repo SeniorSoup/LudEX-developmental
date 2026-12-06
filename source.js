@@ -24,6 +24,8 @@ const MAX_PAGES = Number(process.env.LUDUVO_MAX_PAGES || 100);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const num = v => { const n = Number(v); return v != null && Number.isFinite(n) ? n : null; };
 
+const asset = u => (typeof u === 'string' && u.startsWith('https://assets.luduvo.com/') ? u : null);
+
 function mapItem(x) {
   const thumb = typeof x.thumbnail_url === 'string' && x.thumbnail_url.startsWith('https://assets.luduvo.com/') ? x.thumbnail_url : null;
   return {
@@ -40,13 +42,14 @@ function mapItem(x) {
     onSale: Boolean(x.is_on_sale),
     creator: x.creator_username ? String(x.creator_username) : null,
     thumb,
+    model: [x.model_url, x.mesh_url, x.model].map(asset).find(Boolean) || null,
   };
 }
 
-async function get(url) {
+async function get(url, token) {
   const headers = { Accept: 'application/json', 'User-Agent': 'LudEx fan site (not affiliated with Luduvo)' };
-  if (process.env.LUDUVO_API_TOKEN) headers.Authorization = 'Bearer ' + process.env.LUDUVO_API_TOKEN;
-  const res = await fetch(url, { headers });
+  if (token || process.env.LUDUVO_API_TOKEN) headers.Authorization = 'Bearer ' + (token || process.env.LUDUVO_API_TOKEN);
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} for ${url}`), { status: res.status });
   return res.json();
 }
@@ -79,7 +82,6 @@ const PROFILE = process.env.LUDUVO_PROFILE_PATH || '/users/{id}/profile';
 const PRESENCE = process.env.LUDUVO_PRESENCE_PATH || '/users/{id}/presence';
 const SEARCH = process.env.LUDUVO_USER_SEARCH_PATH || ''; // e.g. /users/search?q={name}  (username -> id)
 const fill = (t, v) => t.replace('{id}', encodeURIComponent(v)).replace('{name}', encodeURIComponent(v));
-const asset = u => (typeof u === 'string' && u.startsWith('https://assets.luduvo.com/') ? u : null);
 const ms = t => (num(t) ? num(t) * 1000 : null);
 
 function mapPlayer(x, pres) {
@@ -121,4 +123,41 @@ async function findUserId(name) {
   return id == null ? null : String(id);
 }
 
-module.exports = { enabled: !OFF, fetchItems, mapItem, fetchPlayer, findUserId, mapPlayer, userSearch: Boolean(SEARCH) };
+// ---- username search (several results) ----
+async function searchUsers(q) {
+  if (!SEARCH) return [];
+  const j = await get(BASE + fill(SEARCH, q));
+  const rows = Array.isArray(j) ? j : j.items || j.users || j.results || [];
+  return rows.slice(0, 8).map(c => ({ id: String(c.user_id ?? c.id), username: String(c.username || ''), display: String(c.display_name || c.username || ''), headshot: asset(c.headshot_url || c.avatar_url) })).filter(c => c.id && c.username);
+}
+
+// ---- inventory + trades import (paths are NOT documented publicly: set them from the Network tab) ----
+//   LUDUVO_INVENTORY_PATH=/users/{id}/inventory     LUDUVO_TRADES_PATH=/users/{id}/trades
+// The user's OAuth access token is sent as Bearer; the token needs whatever scope Luduvo requires (LUDUVO_SCOPE).
+const INV = process.env.LUDUVO_INVENTORY_PATH || '', TRADES = process.env.LUDUVO_TRADES_PATH || '';
+const rowsOf = j => (Array.isArray(j) ? j : j && (j.items || j.inventory || j.trades || j.data || j.results)) || [];
+const itemId = r => String(r.item_id ?? r.asset_id ?? (r.item && r.item.id) ?? r.id ?? '');
+async function fetchInventory(id, token) {
+  const out = [];
+  for (let page = 0; page < 40; page++) {
+    const sep = INV.includes('?') ? '&' : '?';
+    const j = await get(BASE + fill(INV, id) + `${sep}limit=100&offset=${page * 100}`, token);
+    const rows = rowsOf(j);
+    rows.forEach(r => { const i = itemId(r); if (i && i !== 'undefined') out.push({ id: i, serial: num(r.serial ?? r.serial_number) }); });
+    if (rows.length < 100) break;
+    await sleep(300);
+  }
+  return out;
+}
+const idList = v => (Array.isArray(v) ? v : []).map(x => (x && typeof x === 'object' ? itemId(x) : String(x))).filter(Boolean);
+async function fetchTrades(id, token) {
+  const j = await get(BASE + fill(TRADES, id), token);
+  return rowsOf(j).slice(0, 200).map(r => ({
+    id: String(r.id ?? ''), status: String(r.status || ''),
+    partner: String((r.partner && r.partner.username) || r.partner_username || (r.user && r.user.username) || ''),
+    offer: idList(r.offer ?? r.offering ?? r.give ?? r.items_offered), request: idList(r.request ?? r.requesting ?? r.receive ?? r.items_requested),
+    t: ms(r.created_at ?? r.updated_at),
+  }));
+}
+
+module.exports = { searchUsers, fetchInventory, fetchTrades, inventoryEnabled: Boolean(INV), tradesEnabled: Boolean(TRADES),  enabled: !OFF, fetchItems, mapItem, fetchPlayer, findUserId, mapPlayer, userSearch: Boolean(SEARCH) };

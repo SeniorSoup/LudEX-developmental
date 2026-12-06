@@ -53,3 +53,12 @@ Start the server with `ADMIN_KEY` set, or the admin endpoint stays disabled. Dem
 ## Before going public
 
 Put it behind HTTPS (the session cookie should get `Secure` then), and in Atlas add your host's IP under Network Access. Accounts are username-only and do not prove someone owns a Luduvo account.
+
+
+## Log in with Luduvo, badges, inventory, 3D viewer
+
+- **Login:** OAuth 2.0 + PKCE. Create an OAuth app on Luduvo with redirect URI `<PUBLIC_URL>/api/auth/luduvo/callback`, then set `LUDUVO_CLIENT_ID`, `LUDUVO_CLIENT_SECRET` and `PUBLIC_URL` in `.env`.
+- **Badges:** everyone who verifies gets **Early Supporter** (set `EARLY_SUPPORTER_UNTIL` to limit it by date). Luduvo ID **17872** (seniorsoup) gets **B2B** + **administrator**; add more IDs with `LUDEX_ADMIN_IDS`. Badges come only from the verified Luduvo ID, never from a typed username.
+- **Inventory / trades import:** runs at login using the user's token (never stored). Needs `LUDUVO_INVENTORY_PATH` / `LUDUVO_TRADES_PATH` (and maybe a wider `LUDUVO_SCOPE`); these endpoints are not publicly documented, so copy them from the Network tab.
+- **Username search:** header search covers items, cached players and verified members; set `LUDUVO_USER_SEARCH_PATH` to also search all of Luduvo.
+- **3D viewer:** item pages load a glTF/GLB if the API gives `model_url`, otherwise show the thumbnail as a rotatable 3D card.
