@@ -122,9 +122,10 @@ async function item(id) {
   app.innerHTML = `<p class="sub"><a href="#/">All items</a> / ${esc(it.category)}</p>
     <div class="item"><div class="v3d" id="v3d" aria-label="3D preview of ${esc(it.name)}"></div><div><h1>${esc(it.name)}</h1><p class="sub">${it.limited ? 'Limited item' : 'Store item'}${it.creator ? ' by ' + esc(it.creator) : ''}${it.up != null ? ` · ${fmt(it.up)} likes, ${fmt(it.down)} dislikes` : ''}</p>
       <div class="tiles"><div><strong>${fmt(it.value)}</strong>Value</div>${it.limited ? `<div><strong>${fmt(it.rap)}</strong>RAP</div><div><strong>${fmt(it.lowest)}</strong>Lowest resale</div>` : ''}<div><strong>${fmt(it.price)}</strong>Store price</div><div><strong>${DEMAND[it.demand] || '–'}</strong>Demand</div><div><strong class="${t[1]}">${t[0]}</strong>Trend</div><div><strong>${fmt(it.sold ?? it.supply)}</strong>Sold</div></div></div></div>
-    <section class="panel"><h2>${it.limited ? 'RAP history' : 'Price history'}</h2>${chart(it.history)}</section>
+    <section class="panel"><h2>Value &amp; ${it.limited ? 'RAP' : 'price'} history</h2><div id="gc"></div></section>
     ${me && me.role === 'administrator' ? `<section class="panel" style="margin-top:16px"><h2>Admin: community value</h2><form id="af" class="bar"><input id="av" type="number" min="0" value="${it.value}" aria-label="Value"><select id="ad" aria-label="Demand">${DEMAND.map((d, i) => `<option value="${i}" ${i === it.demand ? 'selected' : ''}>${d}</option>`).join('')}</select><select id="at" aria-label="Trend">${Object.keys(TREND).map(k => `<option value="${k}" ${k === it.trend ? 'selected' : ''}>${TREND[k][0]}</option>`).join('')}</select><button>Save</button></form><p class="err" id="aerr"></p></section>` : ''}
     <section class="panel" style="margin-top:16px"><h2>Trade ads with this item</h2>${related.length ? related.map(adHtml).join('') : '<p class="mute">No active ads. <a class="up" href="#/trades">Post one</a>.</p>'}</section>`;
+  drawChart(it);
   import('/viewer.js').then(m => { if (location.hash === '#/item/' + id && $('#v3d')) off3d = m.mountViewer($('#v3d'), { thumb: it.thumb, model: it.model, name: it.name }); })
     .catch(() => { const v = $('#v3d'); if (v) v.innerHTML = '<p class="v3msg">3D viewer failed to load.</p>'; });
   if ($('#af')) $('#af').onsubmit = async e => {
@@ -132,6 +133,51 @@ async function item(id) {
     try { await api('/admin/items', { method: 'POST', body: { id: it.id, value: Number($('#av').value), demand: Number($('#ad').value), trend: $('#at').value } }); items = await api('/items'); byId = Object.fromEntries(items.map(i => [i.id, i])); item(id); }
     catch (err) { $('#aerr').textContent = err.message; }
   };
+}
+/* ---- value / RAP graph: ranges, toggles, hover tooltip ---- */
+function drawChart(it, st) {
+  st = st || { range: 90, value: true, rap: true };
+  const host = $('#gc'); if (!host) return;
+  const now = Date.now(), cut = st.range ? now - st.range * 86400000 : 0, second = it.limited ? 'RAP' : 'Price';
+  const clip = h => { h = (h || []).slice().sort((a, b) => a.t - b.t); if (!cut) return h; const before = h.filter(p => p.t < cut).pop(); const inside = h.filter(p => p.t >= cut); return before ? [{ t: cut, v: before.v }, ...inside] : inside; };
+  const vh = it.valueHistory && it.valueHistory.length ? it.valueHistory : [{ t: it.updated || now, v: it.value }];
+  const S = [];
+  if (st.value) S.push({ key: 'Value', color: '#e5383b', step: true, pts: clip(vh) });
+  if (st.rap) S.push({ key: second, color: '#4fd8b4', step: false, pts: clip(it.history) });
+  S.forEach(s => { if (s.pts.length) s.pts.push({ t: now, v: s.pts[s.pts.length - 1].v }); });
+  const all = S.flatMap(s => s.pts), W = 760, H = 300, L = 58, R = 14, T = 14, B = 28;
+  const bar = `<div class="gc-bar"><div class="seg">${[[7, '7D'], [30, '30D'], [90, '90D'], [0, 'All']].map(([d, l]) => `<button type="button" class="ghost" aria-pressed="${st.range === d}" data-r="${d}">${l}</button>`).join('')}</div><div class="seg"><button type="button" class="ghost" aria-pressed="${st.value}" data-k="value"><i style="background:#e5383b"></i>Value</button><button type="button" class="ghost" aria-pressed="${st.rap}" data-k="rap"><i style="background:#4fd8b4"></i>${second}</button></div></div>`;
+  const bind = () => {
+    host.querySelectorAll('[data-r]').forEach(b => b.onclick = () => drawChart(it, { ...st, range: Number(b.dataset.r) }));
+    host.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const n = { ...st, [b.dataset.k]: !st[b.dataset.k] }; if (n.value || n.rap) drawChart(it, n); });
+  };
+  if (!all.length) { host.innerHTML = bar + '<p class="mute">No data in this range.</p>'; return bind(); }
+  let t0 = Math.min(...all.map(p => p.t)); const t1 = now; if (t1 - t0 < 3600000) t0 = t1 - 86400000;
+  let lo = Math.min(...all.map(p => p.v)), hi = Math.max(...all.map(p => p.v));
+  if (lo === hi) { lo = Math.max(0, lo * 0.9); hi = hi * 1.1 || 1; }
+  const pad = (hi - lo) * 0.08; lo = Math.max(0, lo - pad); hi += pad;
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const dt = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const grid = [0, 1, 2, 3, 4].map(i => { const v = lo + (hi - lo) * i / 4; return `<line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="#2c2a38"/><text x="${L - 8}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end">${fmt(Math.round(v))}</text>`; }).join('');
+  const xt = [0, 1, 2, 3].map(i => { const t = t0 + (t1 - t0) * i / 3; return `<text x="${x(t).toFixed(1)}" y="${H - 8}" text-anchor="${i === 0 ? 'start' : i === 3 ? 'end' : 'middle'}">${dt(t)}</text>`; }).join('');
+  const lines = S.map(s => {
+    const d = s.pts.map((p, i) => s.step ? (i ? `H${x(p.t).toFixed(1)} V${y(p.v).toFixed(1)}` : `M${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`) : `${i ? 'L' : 'M'}${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round"/>`;
+  }).join('');
+  host.innerHTML = `${bar}<div class="gc-wrap"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Value and ${second} history chart" style="touch-action:pan-y">${grid}${xt}${lines}<line id="gcl" y1="${T}" y2="${H - B}" stroke="#9a96ad" stroke-dasharray="3 3" visibility="hidden"/>${S.map((s, i) => `<circle id="gcd${i}" r="4.5" fill="${s.color}" stroke="#121118" stroke-width="2" visibility="hidden"/>`).join('')}<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="gch"/></svg><div class="gc-tip" id="gct" hidden></div></div>
+    <p class="mute" style="margin:8px 0 0;font-size:13px">Value is the community value (it steps when changed). ${second} is the market ${it.limited ? 'average resale price' : 'store price'}. ${it.valueHistory && it.valueHistory.length > 1 ? '' : 'Value history starts the first time the value changes.'}</p>`;
+  bind();
+  const svg = host.querySelector('svg'), tip = $('#gct'), line = $('#gcl');
+  const at = (pts, t) => { let r = pts[0]; for (const p of pts) { if (p.t <= t) r = p; else break; } return r; };
+  const move = e => {
+    const r = svg.getBoundingClientRect(), px = Math.min(W - R, Math.max(L, (e.clientX - r.left) / r.width * W)), t = t0 + (px - L) / (W - L - R) * (t1 - t0);
+    line.setAttribute('x1', px); line.setAttribute('x2', px); line.setAttribute('visibility', 'visible');
+    const rows = S.map((s, i) => { const p = at(s.pts, t), d = $('#gcd' + i); d.setAttribute('cx', px); d.setAttribute('cy', y(p.v)); d.setAttribute('visibility', 'visible'); return `<div><i style="background:${s.color}"></i>${s.key}: <b>${fmt(Math.round(p.v))}</b></div>`; }).join('');
+    tip.innerHTML = `<small>${new Date(t).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}</small>${rows}`;
+    tip.hidden = false; tip.style.left = (px / W * 100) + '%'; tip.style.transform = px > W * 0.6 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)';
+  };
+  const hide = () => { tip.hidden = true; line.setAttribute('visibility', 'hidden'); S.forEach((s, i) => $('#gcd' + i).setAttribute('visibility', 'hidden')); };
+  const hit = $('#gch'); hit.addEventListener('pointermove', move); hit.addEventListener('pointerdown', move); hit.addEventListener('pointerleave', hide);
 }
 function chart(h) {
   if (h.length < 2) return '<p class="mute">Not enough history yet. LudEx records a point each time the price changes.</p>';

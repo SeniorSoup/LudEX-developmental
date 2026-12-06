@@ -123,3 +123,15 @@ header{gap:14px}
 .item .v3d{max-width:320px}
 details summary{cursor:pointer}
 @media(max-width:760px){.gsearch{order:5;flex-basis:100%}nav{flex:1 1 100%;overflow-x:auto;order:4}.item .v3d{max-width:none}}
+
+/* ---- value graph ---- */
+.gc-bar{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+.seg button{padding:5px 12px;font-size:13px;display:inline-flex;align-items:center;gap:6px}
+.seg button i{width:10px;height:10px;border-radius:50%;display:inline-block}
+.seg button[aria-pressed=false]{opacity:.55}
+.gc-wrap{position:relative}
+.gc-wrap svg text{fill:var(--mute);font-size:11px;font-variant-numeric:tabular-nums}
+.gc-tip{position:absolute;top:8px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px;pointer-events:none;white-space:nowrap;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.gc-tip small{display:block;color:var(--mute);margin-bottom:2px}
+.gc-tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}

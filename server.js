@@ -43,7 +43,8 @@ async function seed() {
       v = d === 0 ? value : Math.max(50, v * (1 + (Math.random() - 0.45) * 0.05));
       history.push({ t: now - d * 86400000, v: Math.round(v) });
     }
-    return { id: 'demo-' + (i + 1), name, category, price: Math.round(value / 20), value, rap: Math.round(value * 0.97), limited: true, lowest: Math.round(value * 1.05), sold: supply, demand, trend, supply, demo: true, updated: now, history };
+    const valueHistory = [{ t: now - 30 * 86400000, v: Math.round(value * 0.85) }, { t: now - 18 * 86400000, v: Math.round(value * 0.92) }, { t: now - 7 * 86400000, v: value }];
+    return { id: 'demo-' + (i + 1), valueHistory, name, category, price: Math.round(value / 20), value, rap: Math.round(value * 0.97), limited: true, lowest: Math.round(value * 1.05), sold: supply, demand, trend, supply, demo: true, updated: now, history };
   }));
 }
 
@@ -60,7 +61,7 @@ async function sync() {
       const point = (x.limited ? (x.rap || x.lowest || x.price) : x.price) || 0;
       const fields = { model: x.model, name: x.name, category: x.category, price: x.price, rap: x.rap, limited: x.limited, lowest: x.lowest, sold: x.sold, supply: x.sold, up: x.up, down: x.down, onSale: x.onSale, creator: x.creator, thumb: x.thumb };
       if (!lastById.has(x.id)) {
-        ops.push({ insertOne: { document: { id: x.id, ...fields, value: point, demand: 2, trend: 'stable', updated: now, history: [{ t: now, v: point }] } } });
+        ops.push({ insertOne: { document: { id: x.id, ...fields, value: point, demand: 2, trend: 'stable', updated: now, history: [{ t: now, v: point }], valueHistory: [{ t: now, v: point }] } } });
         continue;
       }
       const last = lastById.get(x.id), update = { $set: fields };
@@ -197,7 +198,7 @@ async function api(req, res, url) {
   let r;
 
   if (m === 'GET' && p === '/meta') return send(res, 200, { demo: Boolean(await Item.exists({ demo: true })), source: source.enabled, luduvoLogin: oauth.enabled, inventory: source.inventoryEnabled, trades: source.tradesEnabled, userSearch: source.userSearch });
-  if (m === 'GET' && p === '/items') return send(res, 200, await Item.find().select('-_id -history').lean());
+  if (m === 'GET' && p === '/items') return send(res, 200, await Item.find().select('-_id -history -valueHistory').lean());
   if (m === 'GET' && (r = p.match(/^\/items\/([\w-]+)$/))) {
     const it = await Item.findOne({ id: r[1] }).select('-_id').lean();
     return it ? send(res, 200, it) : send(res, 404, { error: 'Item not found' });
@@ -340,6 +341,9 @@ async function api(req, res, url) {
     if (!it) throw fail(404, 'Item not found');
     if (Number.isFinite(b.value) && b.value >= 0 && b.value !== it.value) {
       await Change.create({ t: Date.now(), id: it.id, name: it.name, field: 'value', from: it.value, to: b.value });
+      if (!it.valueHistory.length) it.valueHistory.push({ t: it.updated || Date.now(), v: it.value });
+      it.valueHistory.push({ t: Date.now(), v: b.value });
+      if (it.valueHistory.length > 500) it.valueHistory.shift();
       it.value = b.value;
     }
     if ([0, 1, 2, 3, 4].includes(b.demand)) it.demand = b.demand;

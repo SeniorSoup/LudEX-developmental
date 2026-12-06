@@ -15,7 +15,8 @@ const Item = mongoose.model('Item', new Schema({
   trend: { type: String, default: 'stable' },
   demo: Boolean,
   updated: Number,
-  history: [{ _id: false, t: Number, v: Number }],
+  history: [{ _id: false, t: Number, v: Number }],       // RAP (limited) or store price over time
+  valueHistory: [{ _id: false, t: Number, v: Number }],  // community value over time (changes only)
 }, opts));
 
 // Recent value/RAP changes feed. Auto-deleted after 30 days.
