@@ -1,37 +1,25 @@
 'use strict';
-// LudEx backend. Zero dependencies, Node 18+. Run: node server.js
+// LudEx backend. Node 18+, MongoDB via Mongoose. Run: node server.js
+require('dotenv').config();
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const source = require('./source');
+const { connect, disconnect } = require('./db');
+const { Item, Change, User, Session, Ad, Player } = require('./models');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const SYNC_MINUTES = Number(process.env.SYNC_MINUTES || 10);
-const DB_FILE = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), 'db.json');
 const PUBLIC = path.join(__dirname, 'public');
 const AD_TTL = 24 * 3600 * 1000;
 const MAX_SIDE = 4;
-
-// ---------- storage (JSON file, atomic writes) ----------
-let db = { items: [], changes: [], users: {}, sessions: {}, ads: [], nextAd: 1, players: {} };
-function load() {
-  try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { seed(); }
-}
-let saveTimer = null;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-    const tmp = DB_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(db));
-    fs.renameSync(tmp, DB_FILE);
-  }, 200);
-}
+const OID = '[a-f0-9]{24}';
 
 // Demo items so the site works before a real data source is connected.
-function seed() {
+async function seed() {
   const demo = [
     ['Crimson Crown', 'Hats', 48000, 4, 'rising', 120], ['Void Wings', 'Back', 31000, 3, 'stable', 340],
     ['Gilded Visor', 'Face', 22500, 3, 'rising', 410], ['Frost Katana', 'Gear', 15800, 2, 'falling', 900],
@@ -40,7 +28,7 @@ function seed() {
     ['Plain Beanie', 'Hats', 900, 1, 'stable', 20000], ['Spark Wand', 'Gear', 12400, 3, 'rising', 760],
   ];
   const now = Date.now();
-  db.items = demo.map(([name, category, value, demand, trend, supply], i) => {
+  await Item.insertMany(demo.map(([name, category, value, demand, trend, supply], i) => {
     let v = value * 0.8;
     const history = [];
     for (let d = 30; d >= 0; d--) {
@@ -48,40 +36,35 @@ function seed() {
       history.push({ t: now - d * 86400000, v: Math.round(v) });
     }
     return { id: 'demo-' + (i + 1), name, category, price: Math.round(value / 20), value, rap: Math.round(value * 0.97), limited: true, lowest: Math.round(value * 1.05), sold: supply, demand, trend, supply, demo: true, updated: now, history };
-  });
-  save();
+  }));
 }
 
-function upsertItem(x) {
-  const now = Date.now();
-  const point = x.limited ? (x.rap || x.lowest || x.price) : x.price;
-  const fields = { name: x.name, category: x.category, price: x.price, rap: x.rap, limited: x.limited, lowest: x.lowest, sold: x.sold, supply: x.sold, up: x.up, down: x.down, onSale: x.onSale, creator: x.creator, thumb: x.thumb };
-  let it = db.items.find(i => i.id === x.id);
-  if (!it) {
-    db.items.push({ id: x.id, ...fields, value: point || 0, demand: 2, trend: 'stable', updated: now, history: [{ t: now, v: point || 0 }] });
-    return;
-  }
-  Object.assign(it, fields);
-  const last = it.history[it.history.length - 1];
-  if (!last || last.v !== point) {
-    if (last) logChange(it, x.limited ? 'rap' : 'price', last.v, point);
-    it.updated = now;
-    it.history.push({ t: now, v: point });
-    if (it.history.length > 500) it.history.shift();
-  }
-}
-function logChange(it, field, from, to) {
-  db.changes.unshift({ t: Date.now(), id: it.id, name: it.name, field, from, to });
-  db.changes.length = Math.min(db.changes.length, 200);
-}
 async function sync() {
   if (!source.enabled) return;
   try {
     const items = await source.fetchItems();
     if (!items.length) return;
-    db.items = db.items.filter(i => !i.demo); // drop demo data once real data arrives
-    items.forEach(upsertItem);
-    save();
+    await Item.deleteMany({ demo: true }); // drop demo data once real data arrives
+    const existing = await Item.find({ id: { $in: items.map(i => i.id) } }, { id: 1, history: { $slice: -1 } }).lean();
+    const lastById = new Map(existing.map(e => [e.id, e.history && e.history[0]]));
+    const now = Date.now(), ops = [], changes = [];
+    for (const x of items) {
+      const point = (x.limited ? (x.rap || x.lowest || x.price) : x.price) || 0;
+      const fields = { name: x.name, category: x.category, price: x.price, rap: x.rap, limited: x.limited, lowest: x.lowest, sold: x.sold, supply: x.sold, up: x.up, down: x.down, onSale: x.onSale, creator: x.creator, thumb: x.thumb };
+      if (!lastById.has(x.id)) {
+        ops.push({ insertOne: { document: { id: x.id, ...fields, value: point, demand: 2, trend: 'stable', updated: now, history: [{ t: now, v: point }] } } });
+        continue;
+      }
+      const last = lastById.get(x.id), update = { $set: fields };
+      if (!last || last.v !== point) {
+        if (last) changes.push({ t: now, id: x.id, name: x.name, field: x.limited ? 'rap' : 'price', from: last.v, to: point });
+        update.$set.updated = now;
+        update.$push = { history: { $each: [{ t: now, v: point }], $slice: -500 } };
+      }
+      ops.push({ updateOne: { filter: { id: x.id }, update } });
+    }
+    for (let i = 0; i < ops.length; i += 500) await Item.bulkWrite(ops.slice(i, i + 500), { ordered: false });
+    if (changes.length) await Change.insertMany(changes);
     console.log(`[sync] ${items.length} items`);
   } catch (e) { console.error('[sync] failed:', e.message); }
 }
@@ -106,14 +89,15 @@ function limited(ip) {
   h.push(now); hits.set(ip, h);
   return h.length > 40;
 }
-function session(req) {
-  const s = db.sessions[cookie(req, 'sid')];
-  return s && s.exp > Date.now() ? s.user : null;
+async function session(req) {
+  const sid = cookie(req, 'sid');
+  if (!sid) return null;
+  const s = await Session.findOne({ sid: String(sid), exp: { $gt: new Date() } }).lean();
+  return s ? s.user : null;
 }
-function startSession(res, user) {
+async function startSession(user) {
   const sid = crypto.randomBytes(24).toString('hex');
-  db.sessions[sid] = { user, exp: Date.now() + 30 * 86400000 };
-  save();
+  await Session.create({ sid, user, exp: new Date(Date.now() + 30 * 86400000) });
   return { 'Set-Cookie': `sid=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000` };
 }
 const cred = b => {
@@ -124,11 +108,12 @@ const cred = b => {
 };
 
 // ---------- players ----------
+const PLAYER_HIDE = '-_id -usernameLower';
 async function lookupPlayer(q) {
   if (!q || q.length > 40) throw fail(400, 'Enter a username or player ID');
   let id = /^\d{1,12}$/.test(q) ? q : null;
   if (!id) {
-    const hit = Object.values(db.players).find(p => p.username.toLowerCase() === q.toLowerCase());
+    const hit = await Player.findOne({ usernameLower: q.toLowerCase() }, 'id').lean();
     if (hit) id = hit.id;
   }
   try {
@@ -137,14 +122,12 @@ async function lookupPlayer(q) {
       id = await source.findUserId(q);
       if (!id) throw fail(404, 'No player found with that name');
     }
-    const cached = db.players[id];
+    const cached = await Player.findOne({ id }).select(PLAYER_HIDE).lean();
     if (cached && Date.now() - cached.fetched < 5 * 60000) return cached;
     const pl = await source.fetchPlayer(id);
     if (pl.visibility !== 'public') throw fail(403, 'This profile is private');
-    db.players[id] = pl;
-    const all = Object.entries(db.players).sort((a, b) => b[1].fetched - a[1].fetched);
-    db.players = Object.fromEntries(all.slice(0, 500));
-    save();
+    await Player.updateOne({ id: pl.id }, { $set: { ...pl, usernameLower: pl.username.toLowerCase() } }, { upsert: true });
+    Player.deleteMany({ fetched: { $lt: Date.now() - 30 * 86400000 } }).catch(() => {});
     return pl;
   } catch (e) {
     if (e.code) throw e;
@@ -154,27 +137,28 @@ async function lookupPlayer(q) {
 }
 
 // ---------- API ----------
+const adOut = a => ({ id: String(a._id), user: a.user, offer: a.offer, request: a.request, note: a.note, t: a.t });
+
 async function api(req, res, url) {
   const m = req.method, p = url.pathname.slice(4);
-  const strip = ({ history, ...rest }) => rest;
   let r;
 
-  if (m === 'GET' && p === '/meta') return send(res, 200, { demo: db.items.some(i => i.demo), source: source.enabled });
-  if (m === 'GET' && p === '/items') return send(res, 200, db.items.map(strip));
+  if (m === 'GET' && p === '/meta') return send(res, 200, { demo: Boolean(await Item.exists({ demo: true })), source: source.enabled });
+  if (m === 'GET' && p === '/items') return send(res, 200, await Item.find().select('-_id -history').lean());
   if (m === 'GET' && (r = p.match(/^\/items\/([\w-]+)$/))) {
-    const it = db.items.find(i => i.id === r[1]);
+    const it = await Item.findOne({ id: r[1] }).select('-_id').lean();
     return it ? send(res, 200, it) : send(res, 404, { error: 'Item not found' });
   }
-  if (m === 'GET' && p === '/changes') return send(res, 200, db.changes.slice(0, 50));
-  if (m === 'GET' && p === '/me') return send(res, 200, { user: session(req) });
+  if (m === 'GET' && p === '/changes') return send(res, 200, await Change.find().sort({ t: -1 }).limit(50).select('-_id -createdAt').lean());
+  if (m === 'GET' && p === '/me') return send(res, 200, { user: await session(req) });
 
   if (m === 'GET' && p === '/trades') {
-    const now = Date.now();
-    return send(res, 200, db.ads.filter(a => now - a.t < AD_TTL).sort((a, b) => b.t - a.t).slice(0, 100));
+    const ads = await Ad.find({ t: { $gt: Date.now() - AD_TTL } }).sort({ t: -1 }).limit(100).lean();
+    return send(res, 200, ads.map(adOut));
   }
 
   if (m === 'GET' && (r = p.match(/^\/players(?:\/([^/]+))?$/))) {
-    if (!r[1]) return send(res, 200, Object.values(db.players).sort((a, b) => b.fetched - a.fetched).slice(0, 12));
+    if (!r[1]) return send(res, 200, await Player.find().sort({ fetched: -1 }).limit(12).select(PLAYER_HIDE).lean());
     if (limited(req.socket.remoteAddress)) return send(res, 429, { error: 'Too many requests, slow down' });
     return send(res, 200, await lookupPlayer(decodeURIComponent(r[1]).trim()));
   }
@@ -186,40 +170,40 @@ async function api(req, res, url) {
   if (m === 'POST' && (p === '/auth/register' || p === '/auth/login')) {
     const [u, pw] = cred(b);
     if (p === '/auth/register') {
-      if (db.users[u]) throw fail(409, 'That username is taken');
       const salt = crypto.randomBytes(16).toString('hex');
-      db.users[u] = { salt, hash: hash(pw, salt), created: Date.now() };
+      try { await User.create({ username: u, salt, hash: hash(pw, salt) }); }
+      catch (e) { throw e.code === 11000 ? fail(409, 'That username is taken') : e; }
     } else {
-      const acc = db.users[u];
+      const acc = await User.findOne({ username: u }).lean();
       const ok = acc && crypto.timingSafeEqual(Buffer.from(acc.hash), Buffer.from(hash(pw, acc.salt)));
       if (!ok) throw fail(401, 'Wrong username or password');
     }
-    return send(res, 200, { user: u }, startSession(res, u));
+    return send(res, 200, { user: u }, await startSession(u));
   }
   if (m === 'POST' && p === '/auth/logout') {
-    delete db.sessions[cookie(req, 'sid')]; save();
+    const sid = cookie(req, 'sid');
+    if (sid) await Session.deleteOne({ sid: String(sid) });
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; Path=/; Max-Age=0' });
   }
 
   if (m === 'POST' && p === '/trades') {
-    const user = session(req);
+    const user = await session(req);
     if (!user) throw fail(401, 'Log in to post a trade ad');
-    const ids = a => [...new Set(Array.isArray(a) ? a.map(String) : [])].filter(id => db.items.some(i => i.id === id));
-    const offer = ids(b.offer), request = ids(b.request);
+    const want = a => [...new Set(Array.isArray(a) ? a.map(String) : [])];
+    const known = new Set((await Item.find({ id: { $in: [...want(b.offer), ...want(b.request)] } }, 'id').lean()).map(i => i.id));
+    const offer = want(b.offer).filter(id => known.has(id)), request = want(b.request).filter(id => known.has(id));
     if (!offer.length && !request.length) throw fail(400, 'Add at least one item');
     if (offer.length > MAX_SIDE || request.length > MAX_SIDE) throw fail(400, `Max ${MAX_SIDE} items per side`);
     const now = Date.now();
-    if (db.ads.filter(a => a.user === user && now - a.t < AD_TTL).length >= 5) throw fail(429, 'You can have 5 active ads');
-    const ad = { id: db.nextAd++, user, offer, request, note: String(b.note || '').slice(0, 140), t: now };
-    db.ads.push(ad); save();
-    return send(res, 201, ad);
+    if (await Ad.countDocuments({ user, t: { $gt: now - AD_TTL } }) >= 5) throw fail(429, 'You can have 5 active ads');
+    const ad = await Ad.create({ user, offer, request, note: String(b.note || '').slice(0, 140), t: now, expireAt: new Date(now + AD_TTL) });
+    return send(res, 201, adOut(ad));
   }
-  if (m === 'DELETE' || (m === 'POST' && (r = p.match(/^\/trades\/(\d+)\/delete$/)))) {
-    r = r || p.match(/^\/trades\/(\d+)$/);
-    const user = session(req), ad = r && db.ads.find(a => a.id === Number(r[1]));
+  if ((m === 'DELETE' && (r = p.match(new RegExp(`^/trades/(${OID})$`)))) || (m === 'POST' && (r = p.match(new RegExp(`^/trades/(${OID})/delete$`))))) {
+    const user = await session(req), ad = await Ad.findById(r[1]).lean();
     if (!ad) throw fail(404, 'Ad not found');
     if (ad.user !== user) throw fail(403, 'Not your ad');
-    db.ads = db.ads.filter(a => a !== ad); save();
+    await Ad.deleteOne({ _id: ad._id });
     return send(res, 200, { ok: true });
   }
 
@@ -227,13 +211,18 @@ async function api(req, res, url) {
   if (m === 'POST' && p === '/admin/items') {
     const key = String(req.headers['x-admin-key'] || '');
     if (!ADMIN_KEY || key.length !== ADMIN_KEY.length || !crypto.timingSafeEqual(Buffer.from(key), Buffer.from(ADMIN_KEY))) throw fail(403, 'Bad admin key');
-    const it = db.items.find(i => i.id === String(b.id));
+    const it = await Item.findOne({ id: String(b.id) });
     if (!it) throw fail(404, 'Item not found');
-    if (Number.isFinite(b.value) && b.value >= 0 && b.value !== it.value) { logChange(it, 'value', it.value, b.value); it.value = b.value; }
+    if (Number.isFinite(b.value) && b.value >= 0 && b.value !== it.value) {
+      await Change.create({ t: Date.now(), id: it.id, name: it.name, field: 'value', from: it.value, to: b.value });
+      it.value = b.value;
+    }
     if ([0, 1, 2, 3, 4].includes(b.demand)) it.demand = b.demand;
     if (['rising', 'stable', 'falling'].includes(b.trend)) it.trend = b.trend;
-    it.updated = Date.now(); save();
-    return send(res, 200, it);
+    it.updated = Date.now();
+    await it.save();
+    const { _id, ...out } = it.toObject();
+    return send(res, 200, out);
   }
   throw fail(404, 'Unknown endpoint');
 }
@@ -250,19 +239,24 @@ function serve(req, res, url) {
   fs.createReadStream(file).pipe(res);
 }
 
-load();
-http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  try {
-    if (url.pathname.startsWith('/api/')) await api(req, res, url);
-    else serve(req, res, url);
-  } catch (e) {
-    if (!res.headersSent) send(res, e.code || 500, { error: e.code ? e.message : 'Server error' });
-    if (!e.code) console.error(e);
-  }
-}).listen(PORT, () => {
-  console.log(`LudEx on http://localhost:${PORT}  (data source: ${source.enabled ? 'live' : 'demo'})`);
-  sync();
-  setInterval(sync, SYNC_MINUTES * 60000).unref();
-});
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { clearTimeout(saveTimer); fs.mkdirSync(path.dirname(DB_FILE), { recursive: true }); fs.writeFileSync(DB_FILE, JSON.stringify(db)); process.exit(0); });
+async function main() {
+  await connect();
+  await Promise.all(Object.values(mongoose.models).map(m => m.init())); // make sure indexes (incl. TTL) exist
+  if (!(await Item.estimatedDocumentCount())) await seed();
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    try {
+      if (url.pathname.startsWith('/api/')) await api(req, res, url);
+      else serve(req, res, url);
+    } catch (e) {
+      if (!res.headersSent) send(res, e.code >= 400 && e.code < 600 ? e.code : 500, { error: e.code >= 400 && e.code < 600 ? e.message : 'Server error' });
+      if (!(e.code >= 400 && e.code < 600)) console.error(e);
+    }
+  }).listen(PORT, () => {
+    console.log(`LudEx on http://localhost:${PORT}  (data source: ${source.enabled ? 'live' : 'demo'})`);
+    sync();
+    setInterval(sync, SYNC_MINUTES * 60000).unref();
+  });
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => disconnect().finally(() => process.exit(0))));
+}
+main().catch(e => { console.error('[startup] failed:', e.message); process.exit(1); });

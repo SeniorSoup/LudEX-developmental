@@ -1,19 +1,21 @@
 # LudEx
 
-A Rolimon's-style trading site with a Node backend and no dependencies.
+A Rolimon's-style trading site with a Node backend, Mongoose and MongoDB (Atlas).
 
 LudEx is an independent, fan-made project. It is not affiliated with, endorsed by or sponsored by Luduvo.
 
 ## Run
 
 ```
+npm install
+cp .env.example .env     # then put your MongoDB connection string in .env
 node server.js            # needs Node 18+
 # or with yarn:
 yarn start                # production
 yarn dev                  # auto-restart on file changes (Node 18.11+)
 ```
 
-Open http://localhost:3000. It starts with demo items and stores data in `data/db.json`.
+Open http://localhost:3000. It starts with demo items and stores data in MongoDB.
 
 ## Features
 
@@ -42,6 +44,7 @@ Start the server with `ADMIN_KEY` set, or the admin endpoint stays disabled. Dem
 
 | Variable | Default | Purpose |
 |---|---|---|
+| MONGODB_URI | required | MongoDB connection string (keep it in `.env`, never commit it) |
 | PORT | 3000 | HTTP port |
 | ADMIN_KEY | none | Enables admin endpoint |
 | LUDUVO_API_URL | https://api.luduvo.com | Data source (`off` disables) |
@@ -49,4 +52,4 @@ Start the server with `ADMIN_KEY` set, or the admin endpoint stays disabled. Dem
 
 ## Before going public
 
-Put it behind HTTPS (the session cookie should get `Secure` then), and move from the JSON file to SQLite or Postgres if traffic grows. Accounts are username-only and do not prove someone owns a Luduvo account.
+Put it behind HTTPS (the session cookie should get `Secure` then), and in Atlas add your host's IP under Network Access. Accounts are username-only and do not prove someone owns a Luduvo account.
