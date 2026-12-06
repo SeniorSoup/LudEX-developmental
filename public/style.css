@@ -135,3 +135,7 @@ details summary{cursor:pointer}
 .gc-tip{position:absolute;top:8px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px;pointer-events:none;white-space:nowrap;box-shadow:0 8px 24px rgba(0,0,0,.4)}
 .gc-tip small{display:block;color:var(--mute);margin-bottom:2px}
 .gc-tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+
+/* nav labels stay on one line; header wraps instead of squeezing */
+nav a,.badge,.me .nm{white-space:nowrap}
+nav{flex:1 1 auto}

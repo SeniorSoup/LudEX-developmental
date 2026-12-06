@@ -290,8 +290,8 @@ async function mePage() {
 }
 
 function acct() {
-  $('#acct').innerHTML = me ? `<a class="me" href="#/me" title="My account"><span class="av">${me.avatar ? `<img src="${esc(me.avatar)}" alt="" referrerpolicy="no-referrer">` : initial(me.display)}</span><span class="nm">${esc(me.display)}</span></a>${badgeHtml(me.badges, me.role)} <button class="ghost" id="out">Log out</button>` : '<a href="#/login"><button class="ghost">Log in</button></a>';
-  if (me) $('#out').onclick = async () => { await api('/auth/logout', { method: 'POST', body: {} }); me = null; acct(); location.hash = '#/'; route(); };
+  $('#acct').innerHTML = me ? `<a class="me" href="#/me" title="My account"><span class="av">${me.avatar ? `<img src="${esc(me.avatar)}" alt="" referrerpolicy="no-referrer">` : initial(me.display)}</span><span class="nm">${esc(me.display)}</span></a>${badgeHtml(me.badges, me.role)} <button class="ghost" id="logout">Log out</button>` : '<a href="#/login"><button class="ghost">Log in</button></a>';
+  if (me) $('#logout').onclick = async () => { await api('/auth/logout', { method: 'POST', body: {} }); me = null; acct(); location.hash = '#/'; route(); };
 }
 
 /* ---- global search ---- */
